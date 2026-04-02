@@ -65,7 +65,7 @@ load_dotenv(WORKSPACE_ENV_PATH, override=False)
 load_dotenv(PROJECT_ENV_PATH, override=True)
 
 
-APP_TITLE = "AI Premarket Gappers"
+APP_TITLE = "AlphaGod Gapper"
 APP_SUBTITLE = "TradingView premarket gappers + merged Yahoo/Finviz news + AI catalyst grading"
 SCAN_LIMIT = int(os.getenv("SCAN_LIMIT", "18"))
 MIN_PREMARKET_PCT = float(os.getenv("MIN_PREMARKET_PCT", "5"))
