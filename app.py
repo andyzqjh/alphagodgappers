@@ -66,7 +66,7 @@ load_dotenv(PROJECT_ENV_PATH, override=True)
 
 
 APP_TITLE = "AlphaGod Gapper"
-APP_SUBTITLE = "TradingView premarket gappers + merged Yahoo/Finviz news + AI catalyst grading"
+APP_SUBTITLE = "TradingView premarket gappers + merged Yahoo/Finviz news + AI move explanations"
 SCAN_LIMIT = int(os.getenv("SCAN_LIMIT", "18"))
 MIN_PREMARKET_PCT = float(os.getenv("MIN_PREMARKET_PCT", "5"))
 MIN_PREMARKET_VOLUME = int(os.getenv("MIN_PREMARKET_VOLUME", "200000"))
@@ -80,7 +80,7 @@ ANALYSIS_CACHE_TTL_SECONDS = int(os.getenv("ANALYSIS_CACHE_TTL_SECONDS", "900"))
 NEWS_CACHE_TTL_SECONDS = int(os.getenv("NEWS_CACHE_TTL_SECONDS", "300"))
 OPENROUTER_TIMEOUT_SECONDS = int(os.getenv("OPENROUTER_TIMEOUT_SECONDS", "45"))
 OPENROUTER_MAX_CONCURRENCY = int(os.getenv("OPENROUTER_MAX_CONCURRENCY", "4"))
-AI_PROMPT_VERSION = os.getenv("AI_PROMPT_VERSION", "2026-04-02-expectations-aware")
+AI_PROMPT_VERSION = os.getenv("AI_PROMPT_VERSION", "2026-04-02-move-explanation")
 AI_SYSTEM_MESSAGE = (
     "You are an elite US stock catalyst analyst for active day traders. "
     "Return only valid JSON. Never infer stale or future timing without checking the supplied dates and timing notes."
@@ -173,6 +173,14 @@ DEFAULT_SHARED_WATCHLIST_URLS = [
     "https://www.tradingview.com/watchlists/320852057/",
     "https://www.tradingview.com/watchlists/318867780/",  # Space
 ]
+EXCLUDED_WATCHLIST_TITLES = {
+    title.strip().casefold()
+    for title in os.getenv(
+        "EXCLUDED_WATCHLIST_TITLES",
+        "Application software,Crypto,Quantum",
+    ).split(",")
+    if title.strip()
+}
 WATCHLIST_HTTP_HEADERS = {"User-Agent": "Mozilla/5.0"}
 MAX_MERGED_NEWS_ITEMS = int(os.getenv("MAX_MERGED_NEWS_ITEMS", "12"))
 MAX_YFINANCE_NEWS_ITEMS = int(os.getenv("MAX_YFINANCE_NEWS_ITEMS", "8"))
@@ -670,6 +678,11 @@ def get_board_definitions() -> list[dict[str, Any]]:
         future_to_idx = {pool.submit(_fetch_one, url): idx for idx, url in enumerate(urls)}
         for future in as_completed(future_to_idx):
             watchlist_boards[future_to_idx[future]] = future.result()
+    watchlist_boards = [
+        board
+        for board in watchlist_boards
+        if safe_text(board.get("title")).casefold() not in EXCLUDED_WATCHLIST_TITLES
+    ]
 
     boards: list[dict[str, Any]] = [
         {
@@ -1111,7 +1124,7 @@ def render_obsidian_snapshot_note(
         lines.append("")
 
         premarket_summary = market_brief.get("premarket_summary") or {}
-        lines.extend(["## Premarket Setup", "", safe_text(premarket_summary.get("summary")), ""])
+        lines.extend(["## Premarket Context", "", safe_text(premarket_summary.get("summary")), ""])
         for paragraph in [part.strip() for part in re.split(r"\n\s*\n", safe_text(premarket_summary.get("analysis_details"))) if part.strip()]:
             lines.extend([paragraph, ""])
         lines.extend(["Top premarket movers:", ""])
@@ -1755,7 +1768,10 @@ def next_ai_cache_key(row: dict[str, Any], bundle: dict[str, Any]) -> str:
             "short_bucket": bucket_short(row.get("short_percent")),
             "sector": safe_text(bundle.get("sector")),
             "industry": safe_text(bundle.get("industry")),
+            "average_volume_10d_calc": finite_int(row.get("average_volume_10d_calc"), default=0),
+            "relative_volume_10d_calc": round(finite_float(row.get("relative_volume_10d_calc"), default=0.0), 2),
             "expectations_context": safe_text(bundle.get("expectations_context") or row.get("expectations_context")),
+            "sector_peer_context": safe_text(bundle.get("sector_peer_context") or row.get("sector_peer_context")),
         },
         sort_keys=True,
     )
@@ -1844,6 +1860,31 @@ def describe_short_interest(short_pct: float | None) -> str:
     return "there is not much squeeze fuel in the positioning"
 
 
+def reasoning_reads_like_trade_call(text: str) -> bool:
+    normalized = " ".join(safe_text(text).lower().split())
+    if not normalized:
+        return False
+
+    trade_patterns = [
+        r"\bbuy\b",
+        r"\bsell\b",
+        r"\bfade\b",
+        r"\bavoid\b",
+        r"\bwatch\b",
+        r"\bentry\b",
+        r"\bexit\b",
+        r"\bbullish\b",
+        r"\bbearish\b",
+        r"\btrade it\b",
+        r"\btradeable\b",
+        r"\blong at open\b",
+        r"\bgo long\b",
+        r"\bgo short\b",
+        r"\bwait for pullback\b",
+    ]
+    return any(re.search(pattern, normalized, flags=re.IGNORECASE) for pattern in trade_patterns)
+
+
 def build_peer_fallback_reasoning(row: dict[str, Any], peer_context: dict[str, Any]) -> str:
     leader_ticker = safe_text(peer_context.get("leader_ticker")) or "the leader"
     leader_stub = shorten_text(peer_context.get("leader_headline", ""), limit=72)
@@ -1852,13 +1893,13 @@ def build_peer_fallback_reasoning(row: dict[str, Any], peer_context: dict[str, A
 
     if has_support:
         return (
-            f"{row['ticker']} is trading as a sector rerate with {leader_ticker} after {leader_stub}, while "
-            f"{support_stub.lower()} gives it real company-specific backing; it still needs broad participation after the open to hold."
+            f"{row['ticker']} moved with {leader_ticker}'s rerating after {leader_stub}, but "
+            f"{support_stub.lower()} kept the read from being pure sympathy and helped explain the follow-through."
         )
 
     return (
-        f"{row['ticker']} looks more like sympathy with {leader_ticker} after {leader_stub}; "
-        f"without a cleaner standalone trigger, this is second-order flow that can fade fast once the leader cools."
+        f"{row['ticker']} mainly moved in sympathy with {leader_ticker} after {leader_stub}; "
+        f"without a cleaner standalone trigger, the tape looked more like sector read-through than independent repricing."
     )
 
 
@@ -1889,13 +1930,13 @@ def build_peer_fallback_analysis(row: dict[str, Any], category: str, grade: str,
 
     paragraph_3 = (
         f"The tape still matters. {describe_volume(volume).capitalize()}, {describe_float(row.get('float_shares'))}, and "
-        f"{describe_short_interest(row.get('short_percent'))}. If {leader_ticker} stays bid and the group keeps getting rerated, "
-        f"{row['ticker']} can trend with it; if the leader fades, this kind of second-order move usually weakens first."
+        f"{describe_short_interest(row.get('short_percent'))}. That helps explain why the move extended with the group instead of "
+        f"being treated as an isolated headline reaction."
     )
 
     paragraph_4 = (
-        f"That is why the setup sits at {grade} instead of a full standalone upgrade. The stock has enough context to matter, "
-        "but it still needs sector follow-through, not just a one-print gap."
+        f"That is why the read sits at {grade} instead of a full standalone upgrade. The stock has enough context to matter, "
+        "but the move still depends materially on sector leadership rather than only on this name's own fundamentals."
     )
     return "\n\n".join([paragraph_1, paragraph_2, paragraph_3, paragraph_4])
 
@@ -1914,22 +1955,22 @@ def build_fallback_reasoning(row: dict[str, Any], bundle: dict[str, Any], catego
         row.get("company_name", ""),
         [bundle.get("primary_news")] if bundle.get("primary_news") else news_items,
     )
-    premarket_pct = float(row.get("premarket_percent") or 0.0)
-    volume = int(row.get("premarket_volume") or 0)
+    move_pct = row_move_percent(row)
+    volume = row_move_volume(row)
     float_shares = row.get("float_shares")
     short_pct = row.get("short_percent")
 
-    catalyst_read = {
-        "Earnings": "earnings can sustain if the numbers truly reset expectations",
-        "FDA / Clinical": "clinical-style headlines can hold when the data changes the company narrative",
-        "PR / Contract": "contract-style headlines work only if the economics look material",
-        "Financing / Offering": "financing usually caps upside unless the raise clearly removes near-term risk",
-        "Analyst / Upgrade": "analyst-driven moves need real follow-through from buyers, not just the headline",
-        "M&A / Rumor": "M&A-style setups can trend hard if the market believes the headline is actionable",
-        "Sympathy / Sector": "sympathy moves can extend early but often fade without a company-specific trigger",
-        "Low Float Momentum": "this looks more like tape-driven momentum than a clean fundamental re-rate",
-        "No Fresh News": "without a clean fresh catalyst, the move is mostly a liquidity and positioning story",
-    }.get(category, "the setup needs a real catalyst to hold")
+    mechanism_read = {
+        "Earnings": "the market treated the update as a real reset to earnings expectations",
+        "FDA / Clinical": "the market treated the clinical headline as a genuine change to the regulatory or data path",
+        "PR / Contract": "traders treated the contract or partnership as material enough to matter for the revenue story",
+        "Financing / Offering": "the tape was reacting more to financing and dilution implications than to the operating story",
+        "Analyst / Upgrade": "the move looked driven more by sell-side sponsorship and narrative reinforcement than by a new operating datapoint",
+        "M&A / Rumor": "the move reflected takeover optionality more than base-business fundamentals",
+        "Sympathy / Sector": "the move looked more like sector read-through than a clean standalone catalyst",
+        "Low Float Momentum": "the move looked more tape-driven than fundamentally repriced",
+        "No Fresh News": "positioning and liquidity likely did more work than any fresh catalyst",
+    }.get(category, "the move needed a clearer direct driver than the available headlines provided")
 
     tape_read = describe_volume(volume)
     squeeze_read = describe_short_interest(short_pct)
@@ -1943,29 +1984,29 @@ def build_fallback_reasoning(row: dict[str, Any], bundle: dict[str, Any], catego
     elif relevance == "none":
         caveat_parts.append("there is no fresh company-specific news in the feed")
 
-    if premarket_pct >= 80 and category in {"Low Float Momentum", "No Fresh News", "Sympathy / Sector"}:
-        caveat_parts.append("the gap is so extreme that chase risk is high if buyers stall after the open")
-    elif premarket_pct <= 10 and category not in {"Earnings", "FDA / Clinical", "M&A / Rumor"}:
-        caveat_parts.append("the gap is modest enough that it may struggle to attract sustained momentum")
+    if abs(move_pct) >= 80 and category in {"Low Float Momentum", "No Fresh News", "Sympathy / Sector"}:
+        caveat_parts.append("the move size was extreme enough that positioning may have done more work than the headline itself")
+    elif abs(move_pct) <= 10 and category not in {"Earnings", "FDA / Clinical", "M&A / Rumor"}:
+        caveat_parts.append("the tape response was modest enough that the market may not have fully believed the headline")
 
     if volume < 500_000:
-        caveat_parts.append("premarket liquidity is still thin")
+        caveat_parts.append("liquidity was still thin relative to the size of the move")
     if category == "Financing / Offering":
-        caveat_parts.append("dilution overhang can cap follow-through")
+        caveat_parts.append("dilution overhang may have mattered as much as the headline itself")
 
-    caveat = caveat_parts[0] if caveat_parts else "buyers still need to prove the move is more than a first-hour squeeze"
+    caveat = caveat_parts[0] if caveat_parts else "the tape still has to be separated from the headline because liquidity and positioning may be amplifying the story"
 
     headline_stub = top_headline[:88].rstrip(". ")
     if relevance == "direct":
-        opening = f"{headline_stub} is the real trigger here"
+        opening = f"{headline_stub} was the cleanest direct trigger in the feed"
     elif relevance == "macro":
-        opening = f"{headline_stub} is being traded as the lead story"
+        opening = f"{headline_stub} was being traded as the lead story"
     elif relevance == "indirect":
-        opening = f"{headline_stub} is the headline traders are leaning on"
+        opening = f"{headline_stub} was the headline traders were leaning on"
     else:
-        opening = "There is no clean company-specific headline in the feed"
+        opening = "There was no clean company-specific headline in the feed"
 
-    return f"{opening}; {catalyst_read}, with {tape_read}, {float_read}, and {squeeze_read}, but {caveat}."
+    return f"{opening}; {mechanism_read}, while {tape_read}, {float_read}, and {squeeze_read} explain why the move expanded, though {caveat}."
 
 
 def build_fallback_analysis(row: dict[str, Any], bundle: dict[str, Any], category: str, grade: str) -> str:
@@ -1982,8 +2023,8 @@ def build_fallback_analysis(row: dict[str, Any], bundle: dict[str, Any], categor
         row.get("company_name", ""),
         [bundle.get("primary_news")] if bundle.get("primary_news") else news_items,
     )
-    premarket_pct = float(row.get("premarket_percent") or 0.0)
-    volume = int(row.get("premarket_volume") or 0)
+    move_pct = row_move_percent(row)
+    volume = row_move_volume(row)
 
     if relevance == "direct":
         headline_quality = "The lead headline looks company-specific, so the move has at least a plausible catalyst behind it."
@@ -2003,13 +2044,13 @@ def build_fallback_analysis(row: dict[str, Any], bundle: dict[str, Any], categor
     paragraph_2 = (
         f"The tape itself is the second part of the story. {describe_volume(volume).capitalize()}, "
         f"{describe_float(row.get('float_shares'))}, and {describe_short_interest(row.get('short_percent'))}. "
-        "That combination determines whether the move can keep expanding after the open or whether it likely peaks on the first burst of attention."
+        "That combination helps explain why the move expanded as much as it did instead of being shrugged off."
     )
 
     paragraph_3 = (
         f"The main caveat is the quality of the catalyst read: \"{headline}\". "
-        "If traders start realizing the headline is stale, indirect, or financially dilutive, the setup can fade fast even after a strong gap. "
-        "If the market keeps treating it as a genuine repricing event, then dips can stay shallow and volume can keep recycling higher."
+        "If traders were over-reading a stale, indirect, or financially dilutive angle, then the tape was likely doing more work than the actual news. "
+        f"That is the key distinction between a real repricing move and a {format_percent(move_pct)} burst driven mostly by attention and positioning."
     )
 
     return "\n\n".join([paragraph_1, paragraph_2, paragraph_3])
@@ -2249,6 +2290,7 @@ def build_gemini_prompt(row: dict[str, Any], bundle: dict[str, Any]) -> str:
     event_context_titles = [clean_headline_text(title) for title in bundle.get("event_context_titles", []) if clean_headline_text(title)]
     prior_context_titles = [clean_headline_text(title) for title in bundle.get("prior_context_titles", []) if clean_headline_text(title)]
     expectations_context = safe_text(bundle.get("expectations_context") or row.get("expectations_context"))
+    sector_peer_context = safe_text(bundle.get("sector_peer_context") or row.get("sector_peer_context"))
     analysis_mode = safe_text(row.get("analysis_mode")) or "premarket"
     current_local_time = local_now()
     current_local_stamp = current_local_time.strftime("%Y-%m-%d %I:%M %p %Z")
@@ -2292,8 +2334,8 @@ def build_gemini_prompt(row: dict[str, Any], bundle: dict[str, Any]) -> str:
 
     if analysis_mode == "watchlist":
         return f"""
-You are an elite US stock catalyst analyst writing actionable trade reads for an active day trader dashboard.
-Your job is to tell the trader whether this stock is worth watching RIGHT NOW, what the exact setup is, and what would confirm or invalidate the trade.
+You are an elite US stock catalyst analyst writing concise move explanations for an active trader dashboard.
+Your job is to explain why this stock moved on the active move lens below, what news or narrative traders latched onto, and whether the move was company-specific, sympathy-driven, macro-driven, or mostly tape and positioning.
 
 Return ONLY valid JSON with exactly these keys:
 - category
@@ -2304,33 +2346,35 @@ Return ONLY valid JSON with exactly these keys:
 Hard rules:
 1. category must be exactly one of: {", ".join(CATEGORY_OPTIONS)}
 2. grade must be exactly one of: A, B, C, D
-3. reasoning must be one sentence, max 34 words, written like a trading desk call — state the trade bias (buy/watch/avoid/fade), the single strongest reason, and the one condition that changes the read
+3. reasoning must be one sentence, max 34 words, and explain the most likely reason this stock moved on the active move lens using the news stack plus tape context
 4. analysis_details must be 3-4 short paragraphs, no bullet points, no markdown headings
 5. Use only the supplied data. If the move looks like sympathy, stale continuation, or generic sector flow, say so clearly.
-6. Grade by catalyst quality, freshness, day-of tape quality, crowding, squeeze potential, dilution risk, and likelihood the move keeps following through today.
+6. Grade by catalyst quality, freshness, day-of tape quality, crowding, squeeze potential, dilution risk, and how fully the news and tape explain the move.
 7. Favor real catalysts: earnings, trial/FDA, meaningful contracts, M&A, strategic financing, capex buildout, clean analyst upgrades.
 8. Penalize weak setups: no fresh news, vague commentary headlines, financing overhang, macro-only moves, or second-order sympathy with no company-specific backup.
 9. Use the exact current date below when judging timing. Do not call an upcoming event stale or more than a year away unless the supplied dates actually say that.
 10. Conference-call notices, fireside chats, interviews, previews, and conference appearances are usually setup context, not the actual catalyst, unless paired with hard new results or a transaction.
 11. Infer what the market appeared to be pricing in BEFORE today using the prior headline stack and tape, then explain what changed AFTER the catalyst and why it re-priced expectations.
-12. For earnings or event-driven names, name the specific variable that moved: margins, guidance, bookings, dilution risk, capex, demand, regulation, or financing terms — not just "beat expectations."
+12. For earnings or event-driven names, name the specific variable that moved: margins, guidance, bookings, dilution risk, capex, demand, regulation, or financing terms - not just "beat expectations."
+13. Use the "Sector / watchlist peer moves" data below to explicitly explain chain-of-impact: is this stock leading the sector, moving in sympathy with the strongest peer, or diverging? Name the mechanism.
 
 The reasoning sentence must:
-- Lead with the trade bias: "Watch for follow-through" / "Fade into strength" / "Avoid — stale catalyst" / "Buy dip if X holds"
-- Name the single strongest driver in 5–8 words
-- Name the one condition that would change the read
+- Explain the move as cause -> mechanism -> caveat
+- State whether the move looks company-specific, sector sympathy, macro spillover, squeeze/positioning, or stale/news-misread
+- If the headline is weak, indirect, or being misread, say that plainly
+- Do NOT use buy/sell/fade/avoid/watch/entry/exit/go long/go short language
 
 The analysis_details paragraphs must cover:
-- Paragraph 1: What the market was priced for BEFORE today and what specific variable changed AFTER — name it explicitly (e.g. "market was pricing DELL as a low-margin hardware maker; margins came in 200bps above consensus, repricing the AI infrastructure thesis")
-- Paragraph 2: Whether the move is a genuine company re-rate, sector sympathy, or macro-driven sweep — and which one is doing more work
-- Paragraph 3: Tape read — volume vs. float, short crowding, whether institutions appear to be adding or distributing, and continuation odds into the close
-- Paragraph 4: One concrete thing that would make this trade higher-grade vs. one thing that would make you exit or avoid entirely
+- Paragraph 1: What the market was priced for BEFORE today and what specific variable changed AFTER - name it explicitly
+- Paragraph 2: Whether the move is a genuine company re-rate, sector sympathy, macro-driven sweep, or mostly squeeze/positioning - use the peer moves data to determine which
+- Paragraph 3: Tape read - volume vs. float, short crowding, whether institutions appear to be adding, covering, or distributing, and why that helped yesterday's move expand or fail
+- Paragraph 4: The main caveat or contradiction in the read - what makes the apparent news explanation weaker than it first looks
 
 Grading framework:
-- A: Clear, fresh catalyst with confirmed institutional follow-through and a clean risk level — trade it
-- B: Real catalyst and usable tape, but one meaningful caveat that limits conviction
-- C: Mixed — sympathy-led, aging headline, or thinly backed move where tape matters more than the news
-- D: Avoid — stale, financing-heavy, unclear catalyst, or the move is likely already done
+- A: Clear, fresh, company-specific driver with tape confirmation
+- B: Real driver, but one meaningful ambiguity remains
+- C: Mixed - sympathy-led, aging, or tape-driven enough that the headline alone does not fully explain the move
+- D: Weak, stale, indirect, or mostly tape-driven with no clean standalone explanation
 
 Current timing context:
 - Current analysis timestamp: {current_local_stamp}
@@ -2340,7 +2384,7 @@ Stock snapshot:
 - Ticker: {row["ticker"]}
 - Company: {bundle.get("company") or row.get("company_name") or row["ticker"]}
 - Day move percent: {format_percent(row.get("day_change_percent"))}
-- Day volume: {compact_number(row.get("regular_volume"))}
+- Day volume: {compact_number(row.get("regular_volume"))} (10d avg: {compact_number(row.get("average_volume_10d_calc"))}, rel vol: {f"{finite_float(row.get('relative_volume_10d_calc')):.1f}x" if row.get("relative_volume_10d_calc") else "-"})
 - Premarket percent: {format_percent(row.get("raw_premarket_percent"))}
 - Premarket volume: {compact_number(row.get("raw_premarket_volume"))}
 - Active move lens: {row_move_label(row)} {format_percent(row_move_percent(row))}
@@ -2362,14 +2406,16 @@ Stock snapshot:
 {event_context_block}
 - Expectation / repricing clues:
 {expectations_context or "-"}
+- Sector / watchlist peer moves:
+{sector_peer_context or "-"}
 
 Latest headlines:
 {news_block}
 """.strip()
 
     return f"""
-You are an elite US premarket catalyst analyst writing actionable trade reads for an active day trader dashboard.
-Your job is to tell the trader whether this premarket setup is worth taking at the open, what the exact thesis is, and what would confirm or kill it.
+You are an elite US premarket catalyst analyst writing concise move explanations for an active trader dashboard.
+Your job is to explain why this stock is moving in premarket, what headline or narrative traders are using to justify it, and whether the move looks company-specific, sympathy-driven, macro-driven, or mostly tape and positioning.
 
 Return ONLY valid JSON with exactly these keys:
 - category
@@ -2380,33 +2426,34 @@ Return ONLY valid JSON with exactly these keys:
 Hard rules:
 1. category must be exactly one of: {", ".join(CATEGORY_OPTIONS)}
 2. grade must be exactly one of: A, B, C, D
-3. reasoning must be one sentence, max 34 words, written like a trading desk call — state the trade bias (long at open / fade gap / wait for pullback / avoid), the strongest reason, and the one condition that changes the read
+3. reasoning must be one sentence, max 34 words, and explain the most likely reason this name is moving in premarket using the headline stack plus tape context
 4. analysis_details must be 3-4 short paragraphs, no bullet points, no markdown headings
 5. Use only the supplied data. If the news looks stale, weak, ambiguous, or like pure momentum, penalize the grade.
-6. Grade by catalyst quality, freshness, tape quality, crowding, squeeze potential, dilution risk, and likelihood of intraday follow-through.
+6. Grade by catalyst quality, freshness, tape quality, crowding, squeeze potential, dilution risk, and how fully the news and tape explain the move.
 7. Favor real catalysts: earnings, trial/FDA, meaningful contracts, M&A, clean analyst upgrades.
 8. Penalize weak setups: no fresh news, sympathy-only action, vague PR, financing/offering overhang, or purely technical squeezes with no clear trigger.
 9. Use the exact current date below when judging timing. Do not call an upcoming event stale or more than a year away unless the supplied dates actually say that.
 10. Conference-call notices, fireside chats, interviews, previews, and conference appearances are usually setup context, not the actual catalyst, unless paired with hard new results or a transaction.
 11. Infer what the market appeared to be pricing in BEFORE today using the prior headline stack and the tape, then explain what changed AFTER the catalyst and why it shifted expectations.
-12. For earnings or event-driven setups, name the specific variable that changed: margins, guidance, demand, financing terms, regulation, bookings, or capex — not just "beat expectations."
+12. For earnings or event-driven setups, name the specific variable that changed: margins, guidance, demand, financing terms, regulation, bookings, or capex - not just "beat expectations."
 
 The reasoning sentence must:
-- Lead with the trade bias: "Long at open if X holds" / "Fade into gap fill" / "Wait — gap too wide for the catalyst" / "Avoid — dilution risk"
-- Name the single strongest driver in 5–8 words
-- Name the one thing that would change the read
+- Explain the move as cause -> mechanism -> caveat
+- State whether the move looks company-specific, sector sympathy, macro spillover, squeeze/positioning, or stale/news-misread
+- If the headline is weak, indirect, or being misread, say that plainly
+- Do NOT use buy/sell/fade/avoid/watch/entry/exit/go long/go short language
 
 The analysis_details paragraphs must cover:
-- Paragraph 1: What the market was priced for BEFORE today and what specific variable changed AFTER — name it explicitly (e.g. "market was treating this as a low-margin manufacturer; gross margin came in 300bps above buy-side models, forcing a re-rate of the AI hardware thesis")
-- Paragraph 2: Catalyst quality — is this headline company-specific and day-one actionable, or is it aged, sympathy, or macro noise?
-- Paragraph 3: Tape read — premarket volume vs. float, short interest, whether the gap size makes sense for the catalyst quality, and what confirms follow-through after the open
-- Paragraph 4: Specific entry/exit framework — what price action or news confirmation would make you take this trade vs. what would make you pass or flip short
+- Paragraph 1: What the market was priced for BEFORE today and what specific variable changed AFTER - name it explicitly
+- Paragraph 2: Catalyst quality - is this headline company-specific and day-one actionable, or is it aged, sympathy, macro noise, or a weak read-through?
+- Paragraph 3: Tape read - premarket volume vs. float, short interest, and whether the size of the move suggests genuine repricing, squeeze pressure, or simple attention
+- Paragraph 4: The main caveat or false-read risk - what could make the apparent explanation wrong, overstated, or only temporary
 
 Grading framework:
-- A: Fresh, specific catalyst with clean tape — tradeable at open with a defined risk level
-- B: Real catalyst and decent tape, but one caveat limits conviction — usable with tighter size
-- C: Mixed — aging headline, sympathy move, or thinly supported gap — wait for confirmation before entering
-- D: Avoid — stale, dilutive, or unclear catalyst where the move is likely to fade or reverse
+- A: Fresh, specific, company-specific driver with tape confirmation
+- B: Real driver, but one meaningful ambiguity remains
+- C: Mixed - aging headline, sympathy move, or thinly supported gap where the tape may be doing more work than the news
+- D: Stale, dilutive, indirect, or unclear driver where the move is likely more positioning than repricing
 
 Current timing context:
 - Current analysis timestamp: {current_local_stamp}
@@ -2416,7 +2463,7 @@ Stock snapshot:
 - Ticker: {row["ticker"]}
 - Company: {bundle.get("company") or row.get("company_name") or row["ticker"]}
 - Premarket percent: {format_percent(row.get("premarket_percent"))}
-- Premarket volume: {compact_number(row.get("premarket_volume"))}
+- Premarket volume: {compact_number(row.get("premarket_volume"))} (10d avg: {compact_number(row.get("average_volume_10d_calc"))}, rel vol: {f"{finite_float(row.get('relative_volume_10d_calc')):.1f}x" if row.get("relative_volume_10d_calc") else "-"})
 - Premarket price: {row.get("price_display")}
 - Float: {row.get("float_display")}
 - Short percent: {row.get("short_display")}
@@ -2485,7 +2532,7 @@ def normalize_ai_payload(
         )
 
     reasoning = " ".join(safe_text(payload.get("reasoning")).split())
-    if not reasoning:
+    if not reasoning or reasoning_reads_like_trade_call(reasoning):
         reasoning = fallback_ai_payload(row, bundle)["reasoning"]
 
     analysis_details = safe_text(payload.get("analysis_details"))
@@ -2637,6 +2684,8 @@ def scan_premarket_gappers() -> pd.DataFrame:
             "premarket_volume",
             "premarket_close",
             "float_shares_outstanding_current",
+            "average_volume_10d_calc",
+            "relative_volume_10d_calc",
             "exchange",
             "type",
         )
@@ -2689,6 +2738,8 @@ def scan_watchlist_symbols(symbols: list[str]) -> pd.DataFrame:
             "close",
             "change",
             "volume",
+            "average_volume_10d_calc",
+            "relative_volume_10d_calc",
             "market_cap_basic",
             "float_shares_outstanding_current",
             "premarket_change",
@@ -3224,6 +3275,8 @@ def build_row_payload(record: dict[str, Any]) -> dict[str, Any]:
             2,
         ),
         "premarket_volume": finite_int(record.get("premarket_volume"), default=0),
+        "average_volume_10d_calc": finite_int(record.get("average_volume_10d_calc"), default=0),
+        "relative_volume_10d_calc": round(finite_float(record.get("relative_volume_10d_calc"), default=0.0), 2),
         "price": round(display_price, 4),
         "price_display": f"${display_price:.2f}",
         "float_shares": float_shares,
@@ -3257,7 +3310,42 @@ def build_row_payload(record: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
-def build_watchlist_row_payload(record: dict[str, Any]) -> dict[str, Any]:
+def build_sector_peer_context(records: list[dict[str, Any]], current_ticker: str) -> str:
+    """
+    From raw scan records (price data only, no AI), produce a compact sector peer
+    summary to inject into the AI prompt so it can reason about cross-stock dynamics.
+    e.g. "Sector peers today: HOOD +2.6% (Earnings), SQ +1.1%, PYPL +0.8%, FOUR -2.6%.
+    Avg move: +1.1%. Leader: HOOD on earnings catalyst."
+    """
+    peers = []
+    for rec in records:
+        t = clean_symbol(safe_text(rec.get("ticker")).split(":")[-1])
+        if t == current_ticker:
+            continue
+        move = choose_watchlist_move(rec)
+        pct = finite_float(move.get("percent"), default=0.0)
+        if pct == 0.0:
+            continue
+        peers.append((t, pct))
+
+    if not peers:
+        return ""
+
+    peers.sort(key=lambda x: abs(x[1]), reverse=True)
+    top = peers[:6]
+    peer_str = ", ".join(f"{t} {format_percent(p)}" for t, p in top)
+    avg = sum(p for _, p in peers) / len(peers)
+    leader_ticker, leader_pct = top[0]
+    parts = [f"Watchlist peers today: {peer_str}. Avg move: {format_percent(avg)}."]
+    parts.append(
+        f"Strongest peer: {leader_ticker} {format_percent(leader_pct)} — "
+        f"if no company-specific catalyst exists for the stock you are analysing, "
+        f"explain whether this move is sympathy with {leader_ticker} or has an independent driver."
+    )
+    return " ".join(parts)
+
+
+def build_watchlist_row_payload(record: dict[str, Any], sector_peer_context: str = "") -> dict[str, Any]:
     ticker_full = safe_text(record.get("ticker"))
     ticker = clean_symbol(ticker_full.split(":")[-1] if ":" in ticker_full else ticker_full)
     finviz_bundle = fetch_finviz_bundle(ticker)
@@ -3273,6 +3361,12 @@ def build_watchlist_row_payload(record: dict[str, Any]) -> dict[str, Any]:
         finviz_bundle.get("news_items", []),
     )
     event_context_news = select_event_context_news(finviz_bundle.get("news_items", []))
+    prior_context_news = select_prior_context_news(
+        ticker,
+        company_name,
+        finviz_bundle.get("news_items", []),
+        clean_headline_text(primary_news.get("title", "")) if primary_news else "",
+    )
 
     if primary_news:
         remaining_news = [item for item in finviz_bundle.get("news_items", []) if item is not primary_news]
@@ -3308,6 +3402,8 @@ def build_watchlist_row_payload(record: dict[str, Any]) -> dict[str, Any]:
 
     finviz_bundle["event_context_news"] = event_context_news
     finviz_bundle["event_context_titles"] = [clean_headline_text(item.get("title", "")) for item in event_context_news]
+    finviz_bundle["prior_context_news"] = prior_context_news
+    finviz_bundle["prior_context_titles"] = [clean_headline_text(item.get("title", "")) for item in prior_context_news]
 
     float_shares = parse_metric_number(record.get("float_shares_outstanding_current"))
     if float_shares is None:
@@ -3332,6 +3428,8 @@ def build_watchlist_row_payload(record: dict[str, Any]) -> dict[str, Any]:
         "premarket_percent": round(finite_float(move["percent"], default=0.0), 2),
         "premarket_gap": round(finite_float(move["percent"], default=0.0), 2),
         "premarket_volume": finite_int(move["volume"], default=0),
+        "average_volume_10d_calc": finite_int(record.get("average_volume_10d_calc"), default=0),
+        "relative_volume_10d_calc": round(finite_float(record.get("relative_volume_10d_calc"), default=0.0), 2),
         "price": round(display_price, 4),
         "price_display": f"${display_price:.2f}",
         "float_shares": float_shares,
@@ -3358,6 +3456,8 @@ def build_watchlist_row_payload(record: dict[str, Any]) -> dict[str, Any]:
 
     finviz_bundle["expectations_context"] = describe_expectation_shift(row, finviz_bundle)
     row["expectations_context"] = finviz_bundle["expectations_context"]
+    finviz_bundle["sector_peer_context"] = sector_peer_context
+    row["sector_peer_context"] = sector_peer_context
 
     ai_payload = analyze_with_ai(row, finviz_bundle)
     row.update(ai_payload)
@@ -3382,6 +3482,12 @@ def build_watchlist_context_row(record: dict[str, Any]) -> dict[str, Any]:
         finviz_bundle.get("news_items", []),
     )
     event_context_news = select_event_context_news(finviz_bundle.get("news_items", []))
+    prior_context_news = select_prior_context_news(
+        ticker,
+        company_name,
+        finviz_bundle.get("news_items", []),
+        clean_headline_text(primary_news.get("title", "")) if primary_news else "",
+    )
 
     if primary_news:
         remaining_news = [item for item in finviz_bundle.get("news_items", []) if item is not primary_news]
@@ -3417,6 +3523,8 @@ def build_watchlist_context_row(record: dict[str, Any]) -> dict[str, Any]:
 
     finviz_bundle["event_context_news"] = event_context_news
     finviz_bundle["event_context_titles"] = [clean_headline_text(item.get("title", "")) for item in event_context_news]
+    finviz_bundle["prior_context_news"] = prior_context_news
+    finviz_bundle["prior_context_titles"] = [clean_headline_text(item.get("title", "")) for item in prior_context_news]
 
     float_shares = parse_metric_number(record.get("float_shares_outstanding_current"))
     if float_shares is None:
@@ -3441,6 +3549,8 @@ def build_watchlist_context_row(record: dict[str, Any]) -> dict[str, Any]:
         "premarket_percent": round(finite_float(move["percent"], default=0.0), 2),
         "premarket_gap": round(finite_float(move["percent"], default=0.0), 2),
         "premarket_volume": finite_int(move["volume"], default=0),
+        "average_volume_10d_calc": finite_int(record.get("average_volume_10d_calc"), default=0),
+        "relative_volume_10d_calc": round(finite_float(record.get("relative_volume_10d_calc"), default=0.0), 2),
         "price": round(display_price, 4),
         "price_display": f"${display_price:.2f}",
         "float_shares": float_shares,
@@ -3500,7 +3610,7 @@ def build_seed_premarket_row(record: dict[str, Any]) -> dict[str, Any]:
         "category": "Loading",
         "grade": "…",
         "reasoning": "Pulling headlines and catalyst read...",
-        "analysis_details": "Loading merged headlines and AI reasoning for this premarket mover.",
+        "analysis_details": "Loading merged headlines and the AI move explanation for this premarket mover.",
         "ai_source": "loading",
         "ai_error": "",
         "chart_url": make_multichart_url([ticker], timeframe="D"),
@@ -3552,7 +3662,7 @@ def build_seed_watchlist_row(record: dict[str, Any]) -> dict[str, Any]:
         "category": "Loading",
         "grade": "…",
         "reasoning": "Loading headlines and day-move explanation...",
-        "analysis_details": "Loading merged headlines and AI reasoning for this watchlist name.",
+        "analysis_details": "Loading merged headlines and the AI move explanation for this watchlist name.",
         "ai_source": "loading",
         "ai_error": "",
         "chart_url": make_multichart_url([ticker], timeframe="D"),
@@ -3751,6 +3861,8 @@ def build_scan_skeleton_row(board: dict[str, Any], record: dict[str, Any]) -> di
         "company_name": company_name,
         "price": round(display_price, 4),
         "price_display": f"${display_price:.2f}",
+        "average_volume_10d_calc": finite_int(record.get("average_volume_10d_calc"), default=0),
+        "relative_volume_10d_calc": round(finite_float(record.get("relative_volume_10d_calc"), default=0.0), 2),
         "float_shares": float_shares,
         "float_display": compact_number(float_shares),
         "short_percent": None,
@@ -3772,8 +3884,8 @@ def build_scan_skeleton_row(board: dict[str, Any], record: dict[str, Any]) -> di
         "event_context_titles": [],
         "category": "Loading",
         "grade": "-",
-        "reasoning": "Loading headlines and AI reasoning...",
-        "analysis_details": "Fetching merged headlines and building the catalyst read for this ticker.",
+        "reasoning": "Loading headlines and AI move explanation...",
+        "analysis_details": "Fetching merged headlines and building the move explanation for this ticker.",
         "ai_source": "pending",
         "ai_error": "",
         "chart_url": make_multichart_url([ticker], timeframe="D"),
@@ -3886,7 +3998,18 @@ def build_board_rows(board: dict[str, Any], state: BoardScanState) -> list[dict[
                 -finite_int(choose_watchlist_move(item).get("volume"), default=0),
             )
         )
-        builder = build_watchlist_row_payload
+        _raw_sector_context_map = {
+            clean_symbol(safe_text(r.get("ticker")).split(":")[-1]): build_sector_peer_context(
+                records, clean_symbol(safe_text(r.get("ticker")).split(":")[-1])
+            )
+            for r in records
+        }
+
+        def _watchlist_builder(record: dict[str, Any], _ctx_map: dict[str, str] = _raw_sector_context_map) -> dict[str, Any]:
+            t = clean_symbol(safe_text(record.get("ticker")).split(":")[-1])
+            return build_watchlist_row_payload(record, _ctx_map.get(t, ""))
+
+        builder = _watchlist_builder
         status_template = f"Explaining {board['title']} moves " + "{done}/{total}..."
         symbol_accessor = lambda record: record["ticker"]
 
@@ -4130,11 +4253,11 @@ def build_market_brief_payload(state: BoardScanState | None = None, scan_id: int
         brief_payload,
         done=2,
         total=total_sections,
-        status_text=f"Macro brief ready 2/{total_sections}. Writing premarket setup...",
+        status_text=f"Macro brief ready 2/{total_sections}. Writing premarket context...",
     )
     premarket_summary = analyze_market_brief_section(
         "premarket",
-        "Premarket Setup",
+        "Premarket Context",
         premarket_headlines,
         premarket_rows[:5],
         extra_context="Focus on whether leadership is catalyst-driven, macro-driven, or mostly tape and squeeze pressure before the cash open.",
@@ -4150,7 +4273,7 @@ def build_market_brief_payload(state: BoardScanState | None = None, scan_id: int
         brief_payload,
         done=3,
         total=total_sections,
-        status_text=f"Premarket setup ready 3/{total_sections}. Working through sectors...",
+        status_text=f"Premarket context ready 3/{total_sections}. Working through sectors...",
     )
 
     for watchlist_board in watchlist_boards:
@@ -5101,7 +5224,7 @@ HTML_TEMPLATE = (
         <div class="eyebrow">Premarket Catalyst Dashboard</div>
         <h1 class="title">{{ app_title }}</h1>
         <p class="subtitle">
-          {{ app_subtitle }}. Your shared TradingView watchlists load as separate tabs, and each tab explains what moved each stock today with Finviz headlines plus catalyst reasoning.
+          {{ app_subtitle }}. Your shared TradingView watchlists load as separate tabs, and each tab explains what moved each stock today with Finviz headlines plus AI move reasoning.
         </p>
       </div>
       <div class="hero-actions">
@@ -5123,7 +5246,7 @@ HTML_TEMPLATE = (
       <article class="summary-card">
         <div class="summary-label" id="summarySecondLabel">A Grades</div>
         <div class="summary-value" id="summaryAGrades">-</div>
-        <div class="summary-note" id="summarySecondNote">Highest-confidence catalyst setups ranked by Gemini.</div>
+        <div class="summary-note" id="summarySecondNote">Highest-quality move explanations backed by a clear driver.</div>
       </article>
       <article class="summary-card">
         <div class="summary-label" id="summaryAvgLabel">Average Move %</div>
@@ -5131,7 +5254,7 @@ HTML_TEMPLATE = (
         <div class="summary-note" id="summaryAvgNote">Average move across the selected board.</div>
       </article>
       <article class="summary-card">
-        <div class="summary-label" id="summaryBestLabel">Best Setup</div>
+        <div class="summary-label" id="summaryBestLabel">Lead Name</div>
         <div class="summary-value" id="summaryBestSetup">-</div>
         <div class="summary-note" id="summaryBestNote">Top-ranked name after catalyst and liquidity scoring.</div>
       </article>
@@ -5421,7 +5544,7 @@ HTML_TEMPLATE = (
         : "Waiting for macro summary...";
       const premarketWaitingText = payload?.scan_in_progress
         ? "Collecting premarket leadership and setup context..."
-        : "Waiting for premarket setup...";
+        : "Waiting for premarket context...";
 
       marketBriefShell.innerHTML = `
         <div class="market-brief-hero">
@@ -5436,7 +5559,7 @@ HTML_TEMPLATE = (
         </div>
         <div class="market-brief-grid">
           <div class="market-brief-card">
-            <div class="market-brief-title">Premarket Setup</div>
+            <div class="market-brief-title">Premarket Context</div>
             <div class="market-brief-summary">${escapeHtml(premarket.summary || premarketWaitingText)}</div>
             ${renderAnalysisParagraphs(premarket.analysis_details || "")}
             <div class="detail-heading">Premarket Leaders</div>
@@ -5473,8 +5596,8 @@ HTML_TEMPLATE = (
       if (!rows || !rows.length) {
         const emptyText = payload?.scan_in_progress
           ? board?.kind === "watchlist"
-            ? "Loading price action, headlines, and AI reasoning for this watchlist..."
-            : "Loading current premarket movers, headlines, and AI reasoning..."
+            ? "Loading price action, headlines, and AI move explanations for this watchlist..."
+            : "Loading current premarket movers, headlines, and AI move explanations..."
           : board?.kind === "watchlist"
             ? "No current names were returned for this TradingView watchlist."
             : "No current premarket names matched the scan filters.";
@@ -5496,10 +5619,10 @@ HTML_TEMPLATE = (
           ? `<span class="muted">...</span>`
           : `<span class="pill ${gradeClass(row.grade)}">${escapeHtml(row.grade || "D")}</span>`;
         const reasoningHtml = pending
-          ? `<div class="reasoning muted">Pulling headlines and building the catalyst read...</div>`
+          ? `<div class="reasoning muted">Pulling headlines and building the move explanation...</div>`
           : `<div class="reasoning">${escapeHtml(row.reasoning || "")}</div>`;
         const analysisHtml = pending
-          ? `<p class="detail-paragraph muted">Waiting for merged headlines and AI reasoning for this ticker.</p>`
+          ? `<p class="detail-paragraph muted">Waiting for merged headlines and the AI move explanation for this ticker.</p>`
           : renderAnalysisParagraphs(row.analysis_details || "");
         return `
           <tr class="main-row" data-detail-id="${detailId}">
@@ -5526,7 +5649,7 @@ HTML_TEMPLATE = (
             <td colspan="9">
               <div class="detail-shell">
                 <div class="detail-block">
-                  <div class="detail-heading">Full AI Analysis</div>
+                  <div class="detail-heading">Full Move Explanation</div>
                   ${analysisHtml}
                 </div>
                 <div class="detail-block">
@@ -5578,7 +5701,7 @@ HTML_TEMPLATE = (
         summaryBestLabel.textContent = "Top Mover";
         summaryBestNote.textContent = "Largest absolute move in this watchlist today.";
         tableTitle.textContent = board.title || "Watchlist Board";
-        tableNote.textContent = "Rows load first, then merged headlines and AI reasoning fill in ticker by ticker.";
+        tableNote.textContent = "Rows load first, then merged headlines and AI move explanations fill in ticker by ticker.";
         moveHeader.textContent = "Move %";
         footerLeft.textContent = `TradingView watchlist: ${board.title}`;
         footerRight.textContent = "The move lens uses day move by default and flips to premarket when premarket action is clearly leading.";
@@ -5590,13 +5713,13 @@ HTML_TEMPLATE = (
       summaryCountLabel.textContent = "Symbols";
       summaryCountNote.textContent = "Matching TradingView premarket gap names above {{ min_premarket_pct }}%.";
       summarySecondLabel.textContent = "A Grades";
-      summarySecondNote.textContent = "Highest-confidence catalyst setups ranked by AI.";
+      summarySecondNote.textContent = "Highest-quality move explanations backed by a clear driver.";
       summaryAvgLabel.textContent = "Average Premkt %";
       summaryAvgNote.textContent = "Scanner threshold: {{ min_premarket_volume | int }} shares minimum premarket volume.";
-      summaryBestLabel.textContent = "Best Setup";
-      summaryBestNote.textContent = "Top-ranked name after catalyst and liquidity scoring.";
+      summaryBestLabel.textContent = "Lead Name";
+      summaryBestNote.textContent = "Name with the clearest news-plus-tape explanation.";
       tableTitle.textContent = "Live Premarket Board";
-      tableNote.textContent = "Click any row for the full 3-4 paragraph AI breakdown and the latest merged headlines.";
+      tableNote.textContent = "Click any row for the full 3-4 paragraph move explanation and the latest merged headlines.";
       moveHeader.textContent = "Premkt %";
       footerLeft.textContent = "TradingView scan uses positive premarket movers only.";
       footerRight.textContent = "News is merged from Yahoo Finance and the maintained lit26 Finviz fork. ib_chart opens on `tf=D` by default.";
