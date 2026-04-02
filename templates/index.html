@@ -1,0 +1,833 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pre-Market Gappers</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            'terminal-bg': '#0f172a',
+            'terminal-surface': '#1e293b',
+            'terminal-border': '#334155',
+            'terminal-muted': '#475569',
+          },
+          fontFamily: {
+            mono: ['JetBrains Mono', 'Fira Code', 'Cascadia Code', 'monospace'],
+          },
+          keyframes: {
+            pulse_skeleton: {
+              '0%, 100%': { opacity: '0.4' },
+              '50%': { opacity: '1' },
+            },
+            expandDown: {
+              '0%': { opacity: '0', transform: 'translateY(-8px)' },
+              '100%': { opacity: '1', transform: 'translateY(0)' },
+            },
+            glowPulse: {
+              '0%, 100%': { boxShadow: '0 0 6px 1px rgba(34,197,94,0.15)' },
+              '50%': { boxShadow: '0 0 14px 3px rgba(34,197,94,0.35)' },
+            },
+          },
+          animation: {
+            skeleton: 'pulse_skeleton 1.4s ease-in-out infinite',
+            expand: 'expandDown 0.22s ease-out forwards',
+            glow: 'glowPulse 2.8s ease-in-out infinite',
+          },
+        },
+      },
+    };
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      background-color: #0f172a;
+      color: #e2e8f0;
+      font-family: 'Inter', sans-serif;
+      min-height: 100vh;
+    }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #0f172a; }
+    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: #475569; }
+
+    .terminal-table { border-collapse: separate; border-spacing: 0; width: 100%; }
+    .terminal-table thead th {
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      background: #0f172a;
+      border-bottom: 1px solid #334155;
+      padding: 10px 14px;
+      text-align: left;
+      font-size: 0.7rem;
+      font-weight: 600;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: #64748b;
+      white-space: nowrap;
+      user-select: none;
+    }
+    .terminal-table thead th:first-child { padding-left: 20px; }
+
+    .data-row td {
+      padding: 11px 14px;
+      border-bottom: 1px solid #1e293b;
+      vertical-align: middle;
+      transition: background 0.15s;
+      cursor: pointer;
+    }
+    .data-row td:first-child { padding-left: 20px; }
+    .data-row:hover td { background: #1e293b; }
+    .data-row.expanded td { background: #1a2744; border-bottom-color: transparent; }
+    .data-row.grade-a td { border-left: 2px solid rgba(34,197,94,0.5); }
+    .data-row.grade-a:hover td { background: #162032; }
+
+    .expand-row td { padding: 0; border: none; }
+    .expand-inner {
+      background: #131f35;
+      border-bottom: 1px solid #334155;
+      border-left: 2px solid #1d4ed8;
+      animation: expandDown 0.22s ease-out forwards;
+      overflow: hidden;
+    }
+
+    .category-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 9px;
+      border-radius: 9999px;
+      font-size: 0.68rem;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      white-space: nowrap;
+      border: 1px solid transparent;
+    }
+    .grade-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      border-radius: 6px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+    }
+
+    .skeleton-cell {
+      height: 14px;
+      background: #1e293b;
+      border-radius: 4px;
+      animation: pulse_skeleton 1.4s ease-in-out infinite;
+    }
+
+    .btn-primary {
+      background: #1d4ed8;
+      color: #fff;
+      border: none;
+      border-radius: 7px;
+      padding: 8px 16px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background 0.15s, transform 0.1s;
+    }
+    .btn-primary:hover { background: #2563eb; transform: translateY(-1px); }
+    .btn-primary:active { transform: translateY(0); }
+    .btn-primary:disabled { background: #1e3a8a; opacity: 0.6; cursor: not-allowed; transform: none; }
+
+    .btn-sm {
+      background: #1e293b;
+      color: #94a3b8;
+      border: 1px solid #334155;
+      border-radius: 5px;
+      padding: 4px 10px;
+      font-size: 0.73rem;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      transition: background 0.12s, color 0.12s, border-color 0.12s;
+      white-space: nowrap;
+    }
+    .btn-sm:hover { background: #334155; color: #e2e8f0; border-color: #475569; }
+
+    .btn-chart {
+      background: rgba(34,197,94,0.08);
+      color: #22c55e;
+      border: 1px solid rgba(34,197,94,0.25);
+    }
+    .btn-chart:hover { background: rgba(34,197,94,0.18); border-color: rgba(34,197,94,0.5); color: #4ade80; }
+
+    .btn-launch-all {
+      background: linear-gradient(135deg, #059669, #0d9488);
+      color: #fff;
+      border: none;
+      border-radius: 7px;
+      padding: 8px 16px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: opacity 0.15s, transform 0.1s;
+    }
+    .btn-launch-all:hover { opacity: 0.9; transform: translateY(-1px); }
+
+    .ticker-cell {
+      font-family: 'JetBrains Mono', monospace;
+      font-weight: 700;
+      font-size: 0.9rem;
+      color: #f1f5f9;
+      letter-spacing: 0.05em;
+    }
+    .pct-cell {
+      font-family: 'JetBrains Mono', monospace;
+      font-weight: 600;
+      color: #4ade80;
+      font-size: 0.88rem;
+    }
+    .vol-cell, .float-cell, .short-cell {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 0.82rem;
+      color: #94a3b8;
+    }
+    .reason-cell {
+      font-style: italic;
+      color: #64748b;
+      font-size: 0.8rem;
+      max-width: 280px;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+
+    .news-item a {
+      color: #60a5fa;
+      text-decoration: none;
+      transition: color 0.12s;
+    }
+    .news-item a:hover { color: #93c5fd; text-decoration: underline; }
+
+    .analysis-text p {
+      margin-bottom: 0.85em;
+      line-height: 1.75;
+      color: #94a3b8;
+      font-size: 0.85rem;
+    }
+    .analysis-text p:last-child { margin-bottom: 0; }
+
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      display: inline-block;
+      margin-right: 5px;
+    }
+    .status-dot.live { background: #22c55e; box-shadow: 0 0 6px rgba(34,197,94,0.6); animation: glowPulse 2s ease-in-out infinite; }
+    .status-dot.loading { background: #f59e0b; }
+    .status-dot.error { background: #ef4444; }
+
+    .countdown-bar {
+      height: 2px;
+      background: #1e293b;
+      border-radius: 1px;
+      overflow: hidden;
+    }
+    .countdown-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #1d4ed8, #06b6d4);
+      border-radius: 1px;
+      transition: width 1s linear;
+    }
+
+    .header-glow {
+      background: linear-gradient(135deg, rgba(29,78,216,0.12), rgba(6,182,212,0.06));
+      border-bottom: 1px solid #1e293b;
+    }
+
+    @keyframes glowPulse {
+      0%, 100% { box-shadow: 0 0 6px 1px rgba(34,197,94,0.15); }
+      50% { box-shadow: 0 0 14px 3px rgba(34,197,94,0.35); }
+    }
+    @keyframes pulse_skeleton {
+      0%, 100% { opacity: 0.4; }
+      50% { opacity: 1; }
+    }
+    @keyframes expandDown {
+      0% { opacity: 0; transform: translateY(-8px); }
+      100% { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+    .spinner {
+      width: 14px; height: 14px;
+      border: 2px solid rgba(255,255,255,0.2);
+      border-top-color: #fff;
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+      display: inline-block;
+    }
+
+    @media (max-width: 768px) {
+      .hide-mobile { display: none !important; }
+      .reason-cell { max-width: 140px; }
+    }
+  </style>
+</head>
+<body class="antialiased">
+
+<!-- HEADER -->
+<header class="header-glow sticky top-0 z-50">
+  <div class="max-w-screen-2xl mx-auto px-4 py-3">
+    <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+      <!-- Left: Title + status -->
+      <div class="flex items-center gap-4">
+        <div class="flex items-center gap-2">
+          <div class="flex items-center justify-center w-8 h-8 rounded-lg bg-blue-600/20 border border-blue-500/30">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#60a5fa" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/>
+            </svg>
+          </div>
+          <div>
+            <h1 class="text-white font-bold text-base leading-tight tracking-wide">Pre-Market Gappers</h1>
+            <p class="text-slate-500 text-xs leading-tight font-mono" id="last-scan-label">Last scan: —</p>
+          </div>
+        </div>
+        <div class="hidden sm:flex items-center gap-1.5 bg-slate-800/60 rounded-md px-2.5 py-1 border border-slate-700/50">
+          <span class="status-dot live" id="status-indicator"></span>
+          <span class="text-xs text-slate-400 font-medium" id="status-text">Live</span>
+        </div>
+      </div>
+
+      <!-- Right: controls -->
+      <div class="flex items-center gap-3 flex-wrap">
+        <div class="flex items-center gap-2 text-xs text-slate-500">
+          <span>Next refresh in:</span>
+          <span class="font-mono text-slate-300 font-semibold" id="countdown-timer">60s</span>
+        </div>
+        <button class="btn-launch-all" id="launch-all-btn" onclick="launchAllCharts()">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/>
+            <rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/>
+          </svg>
+          Launch All Charts
+        </button>
+        <button class="btn-primary" id="refresh-btn" onclick="triggerScan()">
+          <svg id="refresh-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M23 4v6h-6"/><path d="M1 20v-6h6"/>
+            <path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/>
+          </svg>
+          Refresh Scan
+        </button>
+      </div>
+    </div>
+    <!-- Countdown progress bar -->
+    <div class="countdown-bar mt-2">
+      <div class="countdown-fill" id="countdown-bar" style="width:100%"></div>
+    </div>
+  </div>
+</header>
+
+<!-- MAIN CONTENT -->
+<main class="max-w-screen-2xl mx-auto px-0 sm:px-2 pb-20">
+
+  <!-- Summary bar -->
+  <div class="flex items-center gap-4 px-4 sm:px-2 py-3 border-b border-slate-800/60">
+    <div class="flex items-center gap-6 flex-wrap text-xs">
+      <div class="flex items-center gap-1.5">
+        <span class="text-slate-500">Gappers found:</span>
+        <span class="text-white font-semibold font-mono" id="count-label">—</span>
+      </div>
+      <div class="flex items-center gap-1.5">
+        <span class="text-slate-500">A-Grade:</span>
+        <span class="text-green-400 font-semibold font-mono" id="a-grade-count">—</span>
+      </div>
+      <div class="flex items-center gap-1.5">
+        <span class="text-slate-500">Avg Gap:</span>
+        <span class="text-emerald-400 font-semibold font-mono" id="avg-gap">—</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- TABLE WRAPPER -->
+  <div class="overflow-x-auto">
+    <table class="terminal-table" id="gapper-table">
+      <thead>
+        <tr>
+          <th>Ticker</th>
+          <th>Pre-Mkt %</th>
+          <th>Volume</th>
+          <th class="hide-mobile">Float</th>
+          <th class="hide-mobile">Short %</th>
+          <th>Category</th>
+          <th>Grade</th>
+          <th>Reasoning</th>
+          <th style="text-align:right; padding-right:20px;">Actions</th>
+        </tr>
+      </thead>
+      <tbody id="table-body">
+        <!-- Skeleton rows injected by JS -->
+      </tbody>
+    </table>
+  </div>
+
+  <!-- Empty state -->
+  <div id="empty-state" class="hidden flex-col items-center justify-center py-24 text-center">
+    <div class="w-16 h-16 rounded-full bg-slate-800 flex items-center justify-center mb-4 border border-slate-700">
+      <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#475569" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+      </svg>
+    </div>
+    <p class="text-slate-400 font-medium text-sm">No gappers found</p>
+    <p class="text-slate-600 text-xs mt-1">Run a scan to discover pre-market movers</p>
+  </div>
+
+</main>
+
+<!-- STATUS BAR -->
+<footer class="fixed bottom-0 left-0 right-0 bg-slate-900/95 backdrop-blur border-t border-slate-800 z-40">
+  <div class="max-w-screen-2xl mx-auto px-4 py-2 flex items-center justify-between">
+    <div class="flex items-center gap-4 text-xs text-slate-500">
+      <span id="footer-last-scan">Last scan: —</span>
+      <span class="text-slate-700">|</span>
+      <span id="footer-count">0 gappers found</span>
+      <span class="text-slate-700">|</span>
+      <span class="flex items-center gap-1">
+        Powered by
+        <span class="text-violet-400 font-semibold ml-0.5">Gemini AI</span>
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" class="text-violet-500 ml-0.5"><path d="M12 2L15.09 8.26L22 9.27L17 14.14L18.18 21.02L12 17.77L5.82 21.02L7 14.14L2 9.27L8.91 8.26L12 2Z"/></svg>
+      </span>
+    </div>
+    <div class="text-xs text-slate-600 font-mono">
+      <span id="footer-time">—</span>
+    </div>
+  </div>
+</footer>
+
+<script>
+// ─── CONFIG ──────────────────────────────────────────────────────────────────
+const API_URL = '/api/scan';
+const CHART_BASE = 'http://127.0.0.1:5001/ib_multichart.html';
+const REFRESH_INTERVAL = 60; // seconds
+
+// ─── STATE ───────────────────────────────────────────────────────────────────
+let gappers = [];
+let expandedRows = new Set();
+let countdownValue = REFRESH_INTERVAL;
+let refreshTimer = null;
+let countdownTimer = null;
+let lastScanTime = null;
+let isLoading = false;
+
+// ─── CATEGORY COLORS ─────────────────────────────────────────────────────────
+const CATEGORY_STYLES = {
+  'Earnings':            { bg: 'rgba(59,130,246,0.12)', border: 'rgba(59,130,246,0.35)', color: '#60a5fa' },
+  'FDA/Biotech':         { bg: 'rgba(139,92,246,0.12)', border: 'rgba(139,92,246,0.35)', color: '#a78bfa' },
+  'Merger/Acquisition':  { bg: 'rgba(245,158,11,0.12)', border: 'rgba(245,158,11,0.35)', color: '#fbbf24' },
+  'Analyst Upgrade':     { bg: 'rgba(6,182,212,0.12)',  border: 'rgba(6,182,212,0.35)',  color: '#22d3ee' },
+  'Contract/Deal':       { bg: 'rgba(16,185,129,0.12)', border: 'rgba(16,185,129,0.35)', color: '#34d399' },
+  'Macro/Sector':        { bg: 'rgba(249,115,22,0.12)', border: 'rgba(249,115,22,0.35)', color: '#fb923c' },
+  'Short Squeeze':       { bg: 'rgba(239,68,68,0.12)',  border: 'rgba(239,68,68,0.35)',  color: '#f87171' },
+  'Technical Breakout':  { bg: 'rgba(99,102,241,0.12)', border: 'rgba(99,102,241,0.35)', color: '#818cf8' },
+  'Momentum/Sympathy':   { bg: 'rgba(236,72,153,0.12)', border: 'rgba(236,72,153,0.35)', color: '#f472b6' },
+  'Unknown':             { bg: 'rgba(107,114,128,0.12)', border: 'rgba(107,114,128,0.35)', color: '#9ca3af' },
+};
+
+const GRADE_STYLES = {
+  'A': { bg: 'rgba(34,197,94,0.15)',  border: 'rgba(34,197,94,0.5)',  color: '#22c55e' },
+  'B': { bg: 'rgba(59,130,246,0.15)', border: 'rgba(59,130,246,0.45)', color: '#3b82f6' },
+  'C': { bg: 'rgba(245,158,11,0.15)', border: 'rgba(245,158,11,0.45)', color: '#f59e0b' },
+  'D': { bg: 'rgba(239,68,68,0.15)',  border: 'rgba(239,68,68,0.45)',  color: '#ef4444' },
+};
+
+// ─── FORMATTERS ──────────────────────────────────────────────────────────────
+function fmtVol(n) {
+  if (n == null || isNaN(n)) return '—';
+  if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
+  if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+  if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
+  return n.toString();
+}
+function fmtFloat(n) {
+  if (n == null || isNaN(n)) return '—';
+  if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
+  if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
+  if (n >= 1e3) return (n / 1e3).toFixed(0) + 'K';
+  return n.toString();
+}
+function fmtPct(n) {
+  if (n == null || isNaN(n)) return '—';
+  return parseFloat(n).toFixed(2) + '%';
+}
+function timeAgo(dateStr) {
+  if (!dateStr) return '—';
+  const d = new Date(dateStr);
+  if (isNaN(d)) return dateStr;
+  const diff = Math.floor((Date.now() - d.getTime()) / 1000);
+  if (diff < 60) return diff + 's ago';
+  if (diff < 3600) return Math.floor(diff / 60) + 'm ago';
+  return Math.floor(diff / 3600) + 'h ago';
+}
+function nowStr() {
+  return new Date().toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+// ─── PILL BUILDERS ───────────────────────────────────────────────────────────
+function categoryPill(cat) {
+  const key = Object.keys(CATEGORY_STYLES).find(k => k.toLowerCase() === (cat || '').toLowerCase()) || 'Unknown';
+  const s = CATEGORY_STYLES[key];
+  return `<span class="category-pill" style="background:${s.bg};border-color:${s.border};color:${s.color}">${escHtml(key)}</span>`;
+}
+function gradePill(grade) {
+  const key = (grade || 'D').toUpperCase();
+  const s = GRADE_STYLES[key] || GRADE_STYLES['D'];
+  return `<span class="grade-pill" style="background:${s.bg};border:1px solid ${s.border};color:${s.color}">${escHtml(key)}</span>`;
+}
+function escHtml(s) {
+  return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+// ─── SKELETON ROWS ───────────────────────────────────────────────────────────
+function renderSkeletons(count = 6) {
+  let html = '';
+  for (let i = 0; i < count; i++) {
+    html += `
+    <tr class="data-row opacity-60">
+      <td><div class="skeleton-cell" style="width:52px"></div></td>
+      <td><div class="skeleton-cell" style="width:46px"></div></td>
+      <td><div class="skeleton-cell" style="width:54px"></div></td>
+      <td class="hide-mobile"><div class="skeleton-cell" style="width:48px"></div></td>
+      <td class="hide-mobile"><div class="skeleton-cell" style="width:38px"></div></td>
+      <td><div class="skeleton-cell" style="width:90px; height:20px; border-radius:9999px"></div></td>
+      <td><div class="skeleton-cell" style="width:26px; height:26px; border-radius:6px"></div></td>
+      <td><div class="skeleton-cell" style="width:210px"></div></td>
+      <td style="text-align:right; padding-right:20px;"><div class="skeleton-cell" style="width:60px; margin-left:auto"></div></td>
+    </tr>`;
+  }
+  return html;
+}
+
+// ─── DETAIL PANEL ────────────────────────────────────────────────────────────
+function renderDetailPanel(g, idx) {
+  const newsHtml = (g.news && g.news.length)
+    ? g.news.map(n => `
+        <div class="news-item flex items-start gap-2 py-2 border-b border-slate-800/60 last:border-0">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#475569" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="mt-0.5 flex-shrink-0">
+            <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
+            <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+          </svg>
+          <div class="flex-1 min-w-0">
+            <a href="${escHtml(n.link || '#')}" target="_blank" rel="noopener" class="text-xs leading-snug block">${escHtml(n.title || 'Untitled')}</a>
+            ${n.date ? `<span class="text-slate-600 text-xs font-mono">${escHtml(n.date)}</span>` : ''}
+          </div>
+        </div>`
+      ).join('')
+    : `<p class="text-slate-600 text-xs italic py-2">No news headlines available.</p>`;
+
+  const analysisParas = (g.analysis_details || g.reasoning || '')
+    .split(/\n\n+/)
+    .filter(p => p.trim())
+    .map(p => `<p>${escHtml(p.trim())}</p>`)
+    .join('');
+
+  const gradeKey = (g.grade || 'D').toUpperCase();
+  const gradeStyle = GRADE_STYLES[gradeKey] || GRADE_STYLES['D'];
+
+  return `
+  <tr class="expand-row" id="expand-row-${idx}">
+    <td colspan="9">
+      <div class="expand-inner px-5 py-4">
+        <div class="flex flex-col lg:flex-row gap-5">
+
+          <!-- Analysis section -->
+          <div class="flex-1 min-w-0">
+            <div class="flex items-center gap-2 mb-3">
+              <span class="font-mono font-bold text-white text-lg">${escHtml(g.ticker)}</span>
+              <span class="text-green-400 font-mono font-semibold text-sm">▲ ${fmtPct(g.gap_pct)}</span>
+              ${categoryPill(g.category)}
+              ${gradePill(g.grade)}
+            </div>
+            <div class="mb-1">
+              <span class="text-slate-500 text-xs uppercase tracking-widest font-semibold">Analysis</span>
+            </div>
+            <div class="analysis-text">
+              ${analysisParas || `<p>${escHtml(g.reasoning || 'No analysis available.')}</p>`}
+            </div>
+          </div>
+
+          <!-- Sidebar: news + actions -->
+          <div class="w-full lg:w-72 flex-shrink-0 flex flex-col gap-4">
+
+            <!-- Key metrics strip -->
+            <div class="grid grid-cols-3 gap-2">
+              <div class="bg-slate-800/60 rounded-lg p-2.5 text-center border border-slate-700/40">
+                <div class="text-slate-500 text-xs mb-0.5">Volume</div>
+                <div class="font-mono text-white text-sm font-semibold">${fmtVol(g.premarket_volume)}</div>
+              </div>
+              <div class="bg-slate-800/60 rounded-lg p-2.5 text-center border border-slate-700/40">
+                <div class="text-slate-500 text-xs mb-0.5">Float</div>
+                <div class="font-mono text-white text-sm font-semibold">${fmtFloat(g.float_shares)}</div>
+              </div>
+              <div class="bg-slate-800/60 rounded-lg p-2.5 text-center border border-slate-700/40">
+                <div class="text-slate-500 text-xs mb-0.5">Short %</div>
+                <div class="font-mono text-white text-sm font-semibold">${fmtPct(g.short_ratio)}</div>
+              </div>
+            </div>
+
+            <!-- News -->
+            <div class="bg-slate-800/40 rounded-lg p-3 border border-slate-700/40 flex-1">
+              <div class="text-slate-500 text-xs uppercase tracking-widest font-semibold mb-2">News</div>
+              ${newsHtml}
+            </div>
+
+            <!-- Launch Chart button -->
+            <button class="btn-chart btn-sm w-full justify-center py-2.5 text-sm font-semibold rounded-lg"
+              onclick="launchChart('${escHtml(g.ticker)}'); event.stopPropagation();">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/>
+              </svg>
+              Launch ${escHtml(g.ticker)} Chart
+            </button>
+          </div>
+        </div>
+      </div>
+    </td>
+  </tr>`;
+}
+
+// ─── RENDER TABLE ────────────────────────────────────────────────────────────
+function renderTable(data) {
+  const tbody = document.getElementById('table-body');
+  const emptyState = document.getElementById('empty-state');
+
+  if (!data || data.length === 0) {
+    tbody.innerHTML = '';
+    emptyState.classList.remove('hidden');
+    emptyState.classList.add('flex');
+    return;
+  }
+  emptyState.classList.add('hidden');
+  emptyState.classList.remove('flex');
+
+  // Preserve expanded state
+  const prevExpanded = new Set(expandedRows);
+  expandedRows.clear();
+
+  let html = '';
+  data.forEach((g, idx) => {
+    const gradeClass = (g.grade || '').toUpperCase() === 'A' ? 'grade-a' : '';
+    const isExpanded = prevExpanded.has(idx);
+    if (isExpanded) expandedRows.add(idx);
+
+    const rowClass = ['data-row', gradeClass, isExpanded ? 'expanded' : ''].filter(Boolean).join(' ');
+
+    html += `
+    <tr class="${rowClass}" id="row-${idx}" onclick="toggleRow(${idx})">
+      <td>
+        <div class="flex items-center gap-1.5">
+          ${(g.grade || '').toUpperCase() === 'A' ? '<div style="width:3px;height:22px;border-radius:2px;background:#22c55e;opacity:0.7;flex-shrink:0"></div>' : ''}
+          <span class="ticker-cell">${escHtml(g.ticker)}</span>
+        </div>
+      </td>
+      <td>
+        <span class="pct-cell">▲ ${fmtPct(g.gap_pct)}</span>
+      </td>
+      <td><span class="vol-cell">${fmtVol(g.premarket_volume)}</span></td>
+      <td class="hide-mobile"><span class="float-cell">${fmtFloat(g.float_shares)}</span></td>
+      <td class="hide-mobile"><span class="short-cell">${fmtPct(g.short_ratio)}</span></td>
+      <td>${categoryPill(g.category)}</td>
+      <td>${gradePill(g.grade)}</td>
+      <td><span class="reason-cell" title="${escHtml(g.reasoning)}">${escHtml(g.reasoning)}</span></td>
+      <td style="text-align:right; padding-right:20px;">
+        <button class="btn-sm btn-chart" onclick="launchChart('${escHtml(g.ticker)}'); event.stopPropagation();" title="Open chart">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/>
+          </svg>
+          Chart
+        </button>
+      </td>
+    </tr>`;
+
+    if (isExpanded) {
+      html += renderDetailPanel(g, idx);
+    }
+  });
+
+  tbody.innerHTML = html;
+}
+
+// ─── ROW TOGGLE ──────────────────────────────────────────────────────────────
+function toggleRow(idx) {
+  const row = document.getElementById(`row-${idx}`);
+  const g = gappers[idx];
+  if (!g) return;
+
+  if (expandedRows.has(idx)) {
+    // Collapse
+    expandedRows.delete(idx);
+    row.classList.remove('expanded');
+    const expandRow = document.getElementById(`expand-row-${idx}`);
+    if (expandRow) expandRow.remove();
+  } else {
+    // Expand
+    expandedRows.add(idx);
+    row.classList.add('expanded');
+    row.insertAdjacentHTML('afterend', renderDetailPanel(g, idx));
+  }
+}
+
+// ─── CHART LAUNCHERS ─────────────────────────────────────────────────────────
+function launchChart(ticker) {
+  window.open(`${CHART_BASE}?symbols=${encodeURIComponent(ticker)}&tf=D`, '_blank');
+}
+function launchAllCharts() {
+  if (!gappers || gappers.length === 0) return;
+  const symbols = gappers.map(g => g.ticker).join(',');
+  window.open(`${CHART_BASE}?symbols=${encodeURIComponent(symbols)}&tf=D`, '_blank');
+}
+
+// ─── API SCAN ────────────────────────────────────────────────────────────────
+async function triggerScan() {
+  if (isLoading) return;
+  isLoading = true;
+
+  setLoadingUI(true);
+
+  try {
+    const res = await fetch(API_URL, {
+      method: 'GET',
+      headers: { 'Accept': 'application/json' },
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    gappers = Array.isArray(data) ? data : [];
+    lastScanTime = new Date();
+    renderTable(gappers);
+    updateSummary();
+    updateTimestamps();
+    resetCountdown();
+  } catch (err) {
+    console.error('Scan error:', err);
+    showScanError(err.message);
+  } finally {
+    isLoading = false;
+    setLoadingUI(false);
+  }
+}
+
+function setLoadingUI(loading) {
+  const btn = document.getElementById('refresh-btn');
+  const icon = document.getElementById('refresh-icon');
+  const indicator = document.getElementById('status-indicator');
+  const statusText = document.getElementById('status-text');
+
+  if (loading) {
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span> Scanning...';
+    indicator.className = 'status-dot loading';
+    statusText.textContent = 'Scanning';
+    document.getElementById('table-body').innerHTML = renderSkeletons(8);
+  } else {
+    btn.disabled = false;
+    btn.innerHTML = `
+      <svg id="refresh-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M23 4v6h-6"/><path d="M1 20v-6h6"/>
+        <path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/>
+      </svg>
+      Refresh Scan`;
+    indicator.className = 'status-dot live';
+    statusText.textContent = 'Live';
+  }
+}
+
+function showScanError(msg) {
+  const tbody = document.getElementById('table-body');
+  tbody.innerHTML = `
+    <tr>
+      <td colspan="9" class="text-center py-12">
+        <div class="flex flex-col items-center gap-3">
+          <div class="w-12 h-12 rounded-full bg-red-900/20 border border-red-800/40 flex items-center justify-center">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>
+            </svg>
+          </div>
+          <div>
+            <p class="text-red-400 text-sm font-medium">Scan failed</p>
+            <p class="text-slate-600 text-xs mt-0.5">${escHtml(msg)}</p>
+          </div>
+          <button class="btn-sm mt-1" onclick="triggerScan()">Retry</button>
+        </div>
+      </td>
+    </tr>`;
+  const indicator = document.getElementById('status-indicator');
+  indicator.className = 'status-dot error';
+  document.getElementById('status-text').textContent = 'Error';
+}
+
+// ─── SUMMARY ─────────────────────────────────────────────────────────────────
+function updateSummary() {
+  const count = gappers.length;
+  const aCount = gappers.filter(g => (g.grade || '').toUpperCase() === 'A').length;
+  const avgGap = count > 0
+    ? (gappers.reduce((sum, g) => sum + (parseFloat(g.gap_pct) || 0), 0) / count).toFixed(2)
+    : 0;
+
+  document.getElementById('count-label').textContent = count;
+  document.getElementById('a-grade-count').textContent = aCount;
+  document.getElementById('avg-gap').textContent = count ? `▲ ${avgGap}%` : '—';
+  document.getElementById('footer-count').textContent = `${count} gapper${count !== 1 ? 's' : ''} found`;
+}
+
+function updateTimestamps() {
+  if (!lastScanTime) return;
+  const label = timeAgo(lastScanTime);
+  document.getElementById('last-scan-label').textContent = `Last scan: ${label}`;
+  document.getElementById('footer-last-scan').textContent = `Last scan: ${label}`;
+  document.getElementById('footer-time').textContent = lastScanTime.toLocaleTimeString('en-US', { hour12: false });
+}
+
+// ─── COUNTDOWN ───────────────────────────────────────────────────────────────
+function resetCountdown() {
+  countdownValue = REFRESH_INTERVAL;
+  updateCountdownDisplay();
+  clearInterval(countdownTimer);
+  countdownTimer = setInterval(() => {
+    countdownValue--;
+    if (countdownValue <= 0) {
+      countdownValue = REFRESH_INTERVAL;
+      triggerScan();
+    }
+    updateCountdownDisplay();
+    updateTimestamps();
+  }, 1000);
+}
+function updateCountdownDisplay() {
+  document.getElementById('countdown-timer').textContent = countdownValue + 's';
+  const pct = (countdownValue / REFRESH_INTERVAL) * 100;
+  document.getElementById('countdown-bar').style.width = pct + '%';
+}
+
+// ─── INIT ─────────────────────────────────────────────────────────────────────
+document.addEventListener('DOMContentLoaded', () => {
+  // Show skeletons immediately
+  document.getElementById('table-body').innerHTML = renderSkeletons(6);
+  // Trigger first scan
+  triggerScan();
+});
+</script>
+</body>
+</html>
